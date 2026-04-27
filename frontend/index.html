@@ -1,0 +1,1181 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>RoadWatch Monitor</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap');
+        
+        body { 
+            background-color: #ffffff; 
+            color: #333333; 
+            font-family: 'Inter', sans-serif; 
+            margin: 0; 
+            padding: 0; 
+        }
+
+        .custom-card { 
+            background: #ffffff; 
+            border-radius: 8px; 
+            border: 1px solid #e0e0e0;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+
+        .leaflet-container { 
+            border-radius: 8px; 
+            border: 1px solid #e0e0e0;
+        }
+
+        .btn-primary {
+            background: #007aff;
+            color: white;
+            border-radius: 6px;
+            font-weight: 500;
+            border: none;
+            padding: 8px 16px;
+            transition: background 0.2s;
+        }
+
+        .btn-primary:hover { background: #0056cc; }
+        .btn-secondary {
+            background: #f8f9fa;
+            color: #007aff;
+            border-radius: 6px;
+            border: 1px solid #007aff;
+            font-weight: 500;
+            padding: 8px 16px;
+            transition: background 0.2s;
+        }
+        .btn-secondary:hover { background: #e3f2fd; }
+        .btn-ghost {
+            background: transparent;
+            color: #666666;
+            border: 1px solid #e0e0e0;
+            border-radius: 6px;
+            padding: 8px 16px;
+            transition: background 0.2s;
+        }
+        .btn-ghost:hover { background: #f8f9fa; }
+
+        /* Стиль кнопок истории */
+        .history-card {
+            background: #ffffff;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.2s;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+        }
+        .history-card:hover {
+            border-color: #007aff;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+    </style>
+</head>
+<body>
+    
+    <div id="root"></div>
+
+    {% verbatim %}
+    <script type="text/babel">
+
+
+        const { useState, useEffect, useRef } = React;
+
+        function App() {
+            const [roads, setRoads] = useState([]);
+            const [activeData, setActiveData] = useState(null);
+            const [warnings, setWarnings] = useState([]);
+            const [dangerousAreas, setDangerousAreas] = useState([]);
+            const [notifications, setNotifications] = useState([]);
+            const [showNotifications, setShowNotifications] = useState(false);
+            const [showAuthPrompt, setShowAuthPrompt] = useState(false);
+            const [user, setUser] = useState(null);
+            const [locationTitle, setLocationTitle] = useState('Выбранный участок');
+            const [userMessages, setUserMessages] = useState([]);
+            const [showAddMessage, setShowAddMessage] = useState(false);
+            const [selectedPoint, setSelectedPoint] = useState(null);
+            const [selectedMessageItem, setSelectedMessageItem] = useState(null);
+            const [selectedRoad, setSelectedRoad] = useState(null);
+            const [messageComments, setMessageComments] = useState([]);
+            const [messageReactions, setMessageReactions] = useState([]);
+            const [replyToComment, setReplyToComment] = useState(null);
+            const [messageType, setMessageType] = useState('accident');
+            const [messageTitle, setMessageTitle] = useState('');
+            const [messageText, setMessageText] = useState('');
+            const [showMyMessages, setShowMyMessages] = useState(false);
+            const [showActionMenu, setShowActionMenu] = useState(false);
+            const [showWarningsPanel, setShowWarningsPanel] = useState(false);
+            const [showDangerPanel, setShowDangerPanel] = useState(false);
+
+            const mapRef = useRef(null);
+            const markerRef = useRef(null);
+            const dangerMarkersRef = useRef([]);
+            const warningMarkersRef = useRef([]);
+            const userMessageMarkersRef = useRef([]);
+            const roadLayersRef = useRef([]);
+
+            // Инициализация
+            useEffect(() => {
+                if (!mapRef.current) {
+                    mapRef.current = L.map('map', { zoomControl: false }).setView([42.87, 74.59], 12);
+                    const tileUrl = window.ROADWATCH_CONFIG?.twoGisTileUrl || 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png';
+                    const tileOptions = {
+                        attribution: '&copy; 2GIS, OpenStreetMap contributors',
+                        maxZoom: 19,
+                    };
+                    L.tileLayer(tileUrl, tileOptions).addTo(mapRef.current);
+                    mapRef.current.on('click', e => handleLocationChange(e.latlng.lat, e.latlng.lng, 'Карта'));
+                }
+                fetchCurrentUser();
+                loadArchive();
+                loadWarnings();
+                loadDangerousAreas();
+                loadNotifications();
+                loadUserMessages();
+            }, []);
+
+            const parseListResponse = async (res) => {
+                const data = await res.json();
+                if (Array.isArray(data)) return data;
+                if (data && Array.isArray(data.results)) return data.results;
+                return [];
+            };
+
+            const getRoadColor = (road) => {
+                if (road.status === 'closed') return '#dc2626';
+                if (road.status === 'partially_restricted') return '#f59e0b';
+                return '#10b981';
+            };
+
+            const buildRouteCoordinates = (route) => {
+                if (!route) return [];
+                const coords = [];
+                if (route.start_lat != null && route.start_lng != null) {
+                    coords.push([route.start_lat, route.start_lng]);
+                }
+                if (Array.isArray(route.waypoints)) {
+                    route.waypoints.forEach(point => {
+                        if (Array.isArray(point) && point.length >= 2) {
+                            coords.push([point[0], point[1]]);
+                        } else if (point && point.lat != null && point.lng != null) {
+                            coords.push([point.lat, point.lng]);
+                        }
+                    });
+                }
+                if (route.end_lat != null && route.end_lng != null) {
+                    coords.push([route.end_lat, route.end_lng]);
+                }
+                return coords;
+            };
+
+            const clearRoadLines = () => {
+                roadLayersRef.current.forEach(({ line }) => {
+                    if (mapRef.current && mapRef.current.hasLayer(line)) {
+                        mapRef.current.removeLayer(line);
+                    }
+                });
+                roadLayersRef.current = [];
+            };
+
+            const highlightRoadOnMap = (roadId) => {
+                roadLayersRef.current.forEach(({ line, id }) => {
+                    const selected = id === roadId;
+                    line.setStyle({
+                        color: getRoadColor(line.options.road),
+                        weight: selected ? 8 : 4,
+                        opacity: selected ? 1 : 0.7,
+                        dashArray: selected ? null : '6,8',
+                    });
+                });
+            };
+
+            const renderRoadLines = (roads) => {
+                if (!mapRef.current) return;
+                clearRoadLines();
+                roads.forEach(road => {
+                    const route = road.route_info || road.route;
+                    const coords = buildRouteCoordinates(route);
+                    if (!coords || coords.length < 2) return;
+
+                    const line = L.polyline(coords, {
+                        color: getRoadColor(road),
+                        weight: 4,
+                        opacity: 0.8,
+                        road,
+                    }).addTo(mapRef.current);
+
+                    line.on('click', () => {
+                        setSelectedRoad(road);
+                        highlightRoadOnMap(road.id);
+                        mapRef.current.fitBounds(line.getBounds(), { padding: [40, 40] });
+                    });
+
+                    line.bindPopup(`
+                        <div style="font-size:14px; line-height:1.4;">
+                            <strong>${road.name || road.route_name || 'Участок дороги'}</strong><br>
+                            Статус: <strong>${road.status === 'open' ? 'Открыта' : road.status === 'closed' ? 'Закрыта' : 'Частично ограничена'}</strong><br>
+                            ${road.description ? `${road.description}<br>` : ''}
+                            ${road.weather ? `Темп: ${road.weather.temperature}°C` : ''}
+                        </div>
+                    `);
+
+                    roadLayersRef.current.push({ line, id: road.id });
+                });
+                highlightRoadOnMap(selectedRoad?.id);
+            };
+
+            const fitRoadOnMap = (road) => {
+                if (!road || !mapRef.current) return;
+                const route = road.route_info || road.route;
+                const coords = buildRouteCoordinates(route);
+                if (coords.length < 2) return;
+                mapRef.current.fitBounds(coords, { padding: [40, 40] });
+            };
+
+            const selectRoad = (road) => {
+                setSelectedRoad(road);
+                highlightRoadOnMap(road.id);
+                fitRoadOnMap(road);
+            };
+
+            useEffect(() => {
+                if (roads.length > 0) {
+                    renderRoadLines(roads);
+                }
+            }, [roads]);
+
+            useEffect(() => {
+                if (selectedRoad) {
+                    highlightRoadOnMap(selectedRoad.id);
+                }
+            }, [selectedRoad]);
+
+            const loadArchive = () => {
+                fetch('/api/roads/', { credentials: 'same-origin' })
+                    .then(res => {
+                        if (!res.ok) throw new Error('Ошибка загрузки архива');
+                        return parseListResponse(res);
+                    })
+                    .then(data => {
+                        setRoads(data);
+                        renderRoadLines(data);
+                    })
+                    .catch(() => setRoads([]));
+            };
+
+            const loadWarnings = () => {
+                fetch('/api/warnings/?unresolved_only=true', { credentials: 'same-origin' })
+                    .then(res => {
+                        if (!res.ok) throw new Error('Ошибка загрузки предупреждений');
+                        return parseListResponse(res);
+                    })
+                    .then(data => {
+                        setWarnings(data);
+                        renderWarningMarkers(data);
+                    })
+                    .catch(() => setWarnings([]));
+            };
+
+            const loadDangerousAreas = () => {
+                fetch('/api/dangerous-areas/', { credentials: 'same-origin' })
+                    .then(res => {
+                        if (!res.ok) throw new Error('Ошибка загрузки опасных участков');
+                        return parseListResponse(res);
+                    })
+                    .then(data => {
+                        setDangerousAreas(data);
+                        renderDangerMarkers(data);
+                    })
+                    .catch(() => setDangerousAreas([]));
+            };
+
+            const loadNotifications = () => {
+                fetch('/api/notifications/unread/', { credentials: 'same-origin' })
+                    .then(res => {
+                        if (!res.ok) throw new Error('Нет уведомлений');
+                        return parseListResponse(res);
+                    })
+                    .then(setNotifications)
+                    .catch(() => setNotifications([]));
+            };
+
+            const loadUserMessages = () => {
+                fetch('/api/user-messages/', { credentials: 'same-origin' })
+                    .then(res => {
+                        if (!res.ok) throw new Error('Ошибка загрузки сообщений');
+                        return parseListResponse(res);
+                    })
+                    .then(data => {
+                        setUserMessages(data);
+                        renderUserMessageMarkers(data);
+                    })
+                    .catch(() => setUserMessages([]));
+            };
+
+            const loadMessageComments = (messageId) => {
+                fetch(`/api/user-message-comments/?message=${messageId}`, { credentials: 'same-origin' })
+                    .then(res => {
+                        if (!res.ok) throw new Error('Ошибка загрузки комментариев');
+                        return parseListResponse(res);
+                    })
+                    .then(setMessageComments)
+                    .catch(() => setMessageComments([]));
+            };
+
+            const loadMessageReactions = (messageId) => {
+                fetch(`/api/user-message-reactions/?message=${messageId}`, { credentials: 'same-origin' })
+                    .then(res => {
+                        if (!res.ok) throw new Error('Ошибка загрузки реакций');
+                        return parseListResponse(res);
+                    })
+                    .then(data => setMessageReactions(data))
+                    .catch(() => setMessageReactions([]));
+            };
+
+            const fetchCurrentUser = async () => {
+                try {
+                    const res = await fetch('/api/auth/user/', { credentials: 'same-origin' });
+                    if (!res.ok) throw new Error('Нет пользователя');
+                    const data = await res.json();
+                    if (data.is_anonymous) {
+                        setUser(null);
+                        setShowAuthPrompt(true);
+                    } else {
+                        setUser(data);
+                        setShowAuthPrompt(false);
+                    }
+                } catch (err) {
+                    setUser(null);
+                    setShowAuthPrompt(true);
+                }
+            };
+
+            const handleDeleteMessage = async (messageId) => {
+                try {
+                    const res = await fetch(`/api/user-messages/${messageId}/`, {
+                        method: 'DELETE',
+                        credentials: 'same-origin',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRFToken': getCookie('csrftoken')
+                        }
+                    });
+                    if (!res.ok) throw new Error('Не удалось удалить сообщение');
+                    setSelectedMessageItem(null);
+                    loadUserMessages();
+                } catch (err) {
+                    console.error(err);
+                    alert('Ошибка при удалении сообщения.');
+                }
+            };
+
+            const handleMessageReaction = async (messageId, isLike) => {
+                if (!user) {
+                    setShowAuthPrompt(true);
+                    return;
+                }
+                try {
+                    const res = await fetch('/api/user-message-reactions/', {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRFToken': getCookie('csrftoken')
+                        },
+                        body: JSON.stringify({ message: messageId, is_like: isLike })
+                    });
+                    if (res.status === 401 || res.status === 403) {
+                        setShowAuthPrompt(true);
+                        return;
+                    }
+                    if (!res.ok) {
+                        const text = await res.text();
+                        throw new Error(text || 'Не удалось отправить реакцию');
+                    }
+                    loadMessageReactions(messageId);
+                } catch (err) {
+                    console.error(err);
+                    alert('Ошибка при отправке реакции.' + (err.message ? ` ${err.message}` : ''));
+                }
+            };
+
+            const handleCommentSubmit = async (e) => {
+                e.preventDefault();
+                if (!user) {
+                    setShowAuthPrompt(true);
+                    return;
+                }
+                if (!selectedMessageItem) return;
+                const text = e.target.elements.comment.value.trim();
+                if (!text) return;
+                try {
+                    const res = await fetch('/api/user-message-comments/', {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRFToken': getCookie('csrftoken')
+                        },
+                        body: JSON.stringify({ message: selectedMessageItem.id, text, parent: replyToComment?.id })
+                    });
+                    if (res.status === 401 || res.status === 403) {
+                        setShowAuthPrompt(true);
+                        return;
+                    }
+                    if (!res.ok) {
+                        const textError = await res.text();
+                        throw new Error(textError || 'Не удалось отправить комментарий');
+                    }
+                    e.target.reset();
+                    setReplyToComment(null);
+                    loadMessageComments(selectedMessageItem.id);
+                } catch (err) {
+                    console.error(err);
+                    alert('Ошибка при отправке комментария.' + (err.message ? ` ${err.message}` : ''));
+                }
+            };
+
+            const renderComment = (comment, depth = 0) => (
+                <div key={comment.id} className="rounded-2xl border border-slate-200 p-3 bg-slate-50" style={{ marginLeft: depth * 16 }}>
+                    <div className="flex justify-between items-start gap-3">
+                        <div className="min-w-0">
+                            <p className="text-[11px] uppercase tracking-[0.2em] text-slate-500">{comment.user_name}</p>
+                            <p className="text-sm font-medium">{comment.text}</p>
+                        </div>
+                        {(comment.user === user?.id || selectedMessageItem.user === user?.id) && (
+                            <button onClick={() => {
+                                fetch(`/api/user-message-comments/${comment.id}/`, {
+                                    method: 'DELETE',
+                                    credentials: 'same-origin',
+                                    headers: {
+                                        'Content-Type': 'application/json',
+                                        'X-CSRFToken': getCookie('csrftoken')
+                                    }
+                                }).then(res => {
+                                    if (!res.ok) throw new Error('Ошибка удаления комментария');
+                                    loadMessageComments(selectedMessageItem.id);
+                                }).catch(err => {
+                                    console.error(err);
+                                    alert('Не удалось удалить комментарий.');
+                                });
+                            }} className="text-[10px] text-red-500 hover:underline">Удалить</button>
+                        )}
+                    </div>
+                    <div className="flex justify-between items-center mt-2 gap-2">
+                        <p className="text-[11px] text-slate-500">{new Date(comment.created_at).toLocaleString()}</p>
+                        <button onClick={() => setReplyToComment(comment)} className="text-[11px] text-blue-600 hover:underline">Ответить</button>
+                    </div>
+                    {comment.replies && comment.replies.length > 0 && (
+                        <div className="mt-3 space-y-3">
+                            {comment.replies.map(reply => renderComment(reply, depth + 1))}
+                        </div>
+                    )}
+                </div>
+            );
+
+
+            const renderWarningMarkers = (areas) => {
+                if (!mapRef.current) return;
+                warningMarkersRef.current.forEach(marker => mapRef.current.removeLayer(marker));
+                warningMarkersRef.current = areas.map(area => {
+                    const marker = L.marker([area.latitude, area.longitude], {
+                        icon: L.divIcon({ className: 'warning-marker', html: '⚠️', iconSize: [28, 28] })
+                    }).addTo(mapRef.current);
+                    marker.bindPopup(`<strong>${area.title || area.warning_type}</strong><br>${area.description}`);
+                    marker.on('click', () => {
+                        alert(`Предупреждение: ${area.title || area.warning_type}\n${area.description}`);
+                    });
+                    return marker;
+                });
+            };
+
+            const openNotification = async (notification) => {
+                if (notification.related_road_id) {
+                    const savedRoad = roads.find(r => r.id === notification.related_road_id);
+                    if (savedRoad) {
+                        const parts = savedRoad.name.split('|').map(p => p.trim());
+                        if (parts.length === 3) {
+                            const lat = parseFloat(parts[1]);
+                            const lng = parseFloat(parts[2]);
+                            if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+                                handleLocationChange(lat, lng, `${savedRoad.route_name || 'Сохраненный участок'}`, true);
+                            }
+                        }
+                    }
+                }
+                if (!notification.is_read) {
+                    await fetch(`/api/notifications/${notification.id}/mark_as_read/`, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRFToken': getCookie('csrftoken')
+                        }
+                    });
+                    loadNotifications();
+                }
+            };
+
+            const renderDangerMarkers = (areas) => {
+                if (!mapRef.current) return;
+                dangerMarkersRef.current.forEach(marker => mapRef.current.removeLayer(marker));
+                dangerMarkersRef.current = areas.map(area => {
+                    const marker = L.marker([area.latitude, area.longitude]).addTo(mapRef.current);
+                    marker.bindPopup(`<strong>${area.danger_type}</strong><br>${area.location}`);
+                    return marker;
+                });
+            };
+
+            const renderUserMessageMarkers = (messages) => {
+                if (!mapRef.current) return;
+                userMessageMarkersRef.current.forEach(marker => mapRef.current.removeLayer(marker));
+                userMessageMarkersRef.current = messages.map(msg => {
+                    const icon = L.divIcon({
+                        className: 'user-message-marker',
+                        html: '📍',
+                        iconSize: [28, 28]
+                    });
+                    const marker = L.marker([msg.latitude, msg.longitude], { icon }).addTo(mapRef.current);
+                    marker.bindTooltip(msg.title, { permanent: false, direction: 'top' });
+                    marker.on('click', () => {
+                        setSelectedMessageItem(msg);
+                        setSelectedPoint(null);
+                        setShowAddMessage(false);
+                        loadMessageComments(msg.id);
+                        loadMessageReactions(msg.id);
+                        fetchWeather(msg.latitude, msg.longitude, msg.title, false);
+                    });
+                    return marker;
+                });
+            };
+
+            const handleLocationChange = (lat, lng, title = 'Выбранный участок', fromArchive = false) => {
+                if (!mapRef.current || Number.isNaN(lat) || Number.isNaN(lng)) return;
+                if (!user) setShowAuthPrompt(true);
+                mapRef.current.invalidateSize();
+                mapRef.current.flyTo([lat, lng], 14, { animate: true, duration: 1.5 });
+
+                if (markerRef.current) {
+                    markerRef.current.setLatLng([lat, lng]);
+                } else {
+                    markerRef.current = L.marker([lat, lng]).addTo(mapRef.current);
+                }
+
+                setSelectedPoint({ lat, lng, title, fromArchive });
+                setSelectedMessageItem(null);
+                setShowActionMenu(true);
+                fetchWeather(lat, lng, title, fromArchive);
+            };
+
+            const mapWeatherCode = (code) => {
+                const weatherCodes = {
+                    0: 'Ясно',
+                    1: 'Малооблачно',
+                    2: 'Облачно',
+                    3: 'Пасмурно',
+                    45: 'Туман',
+                    48: 'Морозный туман',
+                    51: 'Легкий дождь',
+                    53: 'Умеренный дождь',
+                    55: 'Сильный дождь',
+                    61: 'Ливневый дождь',
+                    63: 'Дождь',
+                    65: 'Сильный дождь',
+                    71: 'Слабый снег',
+                    73: 'Умеренный снег',
+                    75: 'Сильный снег',
+                    95: 'Гроза',
+                    99: 'Град'
+                };
+                return weatherCodes[code] || 'Неизвестно';
+            };
+
+            const fetchWeather = async (lat, lng, title, fromArchive) => {
+                try {
+                    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current_weather=true&hourly=relativehumidity_2m,visibility,precipitation&daily=temperature_2m_max,temperature_2m_min&timezone=auto`;
+                    const res = await fetch(url);
+                    if (!res.ok) throw new Error('Ошибка загрузки погоды');
+                    const data = await res.json();
+                    const currentHour = new Date(data.current_weather.time).getHours();
+                    const humidityIndex = data.hourly.time.findIndex(t => new Date(t).getHours() === currentHour);
+                    const humidity = humidityIndex >= 0 ? data.hourly.relativehumidity_2m[humidityIndex] : 0;
+                    const visibility = humidityIndex >= 0 ? Math.round(data.hourly.visibility[humidityIndex]) : 0;
+                    const precipitationValue = humidityIndex >= 0 ? data.hourly.precipitation[humidityIndex] : 0;
+                    const precipitation = precipitationValue > 0 ? 'Есть осадки' : 'Без осадков';
+                    const iceProbability = data.current_weather.temperature <= 0 ? 80 : data.current_weather.temperature < 3 ? 55 : 10;
+                    const mcsWarning = iceProbability >= 50 ? 'Высокая вероятность гололеда. Будьте осторожны.' : '';
+
+                    setActiveData({
+                        title,
+                        lat,
+                        lng,
+                        temp: Math.round(data.current_weather.temperature),
+                        hum: humidity,
+                        wind: Math.round(data.current_weather.windspeed),
+                        precipitation,
+                        visibility,
+                        iceProbability,
+                        mcsWarning,
+                        weatherText: mapWeatherCode(data.current_weather.weathercode),
+                        forecast: data.daily.time.slice(0, 4).map((t, i) => ({
+                            day: new Date(t).toLocaleDateString('ru', { weekday: 'short' }),
+                            max: Math.round(data.daily.temperature_2m_max[i]),
+                            min: Math.round(data.daily.temperature_2m_min[i])
+                        })),
+                        isArchive: fromArchive,
+                    });
+                } catch (err) {
+                    console.error(err);
+                    setActiveData(null);
+                    alert('Не удалось загрузить данные погоды. Попробуйте еще раз.');
+                }
+            };
+
+            const saveRecord = () => {
+                if (!user) {
+                    setShowAuthPrompt(true);
+                    return;
+                }
+                const status = activeData.temp <= 0 ? 'closed' : activeData.temp < 5 ? 'partially_restricted' : 'open';
+                fetch('/api/roads/', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': getCookie('csrftoken')
+                    },
+                    body: JSON.stringify({
+                        name: `Участок|${activeData.lat.toFixed(2)}|${activeData.lng.toFixed(2)}`,
+                        status,
+                        description: `${activeData.weatherText}, ${activeData.precipitation}`,
+                        weather: {
+                            temperature: activeData.temp,
+                            precipitation: activeData.precipitation,
+                            wind_speed: activeData.wind,
+                            visibility: activeData.visibility,
+                            ice_probability: activeData.iceProbability,
+                            mcs_warning: activeData.mcsWarning
+                        }
+                    })
+                }).then(async res => {
+                    if (res.status === 403) {
+                        setShowAuthPrompt(true);
+                        return;
+                    }
+                    if (!res.ok) {
+                        const error = await res.text();
+                        throw new Error(error);
+                    }
+                    loadArchive();
+                    loadNotifications();
+                    setActiveData(null);
+                    alert('Данные успешно внесены в реестр ИС');
+                }).catch(err => {
+                    console.error(err);
+                    alert('Ошибка при сохранении данных.');
+                });
+            };
+
+            const handleAddMessage = (e) => {
+                e.preventDefault();
+                if (!selectedPoint) {
+                    alert('Выберите точку на карте, чтобы оставить сообщение.');
+                    return;
+                }
+                const data = {
+                    message_type: messageType,
+                    title: messageTitle,
+                    message: messageText,
+                    latitude: selectedPoint.lat,
+                    longitude: selectedPoint.lng
+                };
+                fetch('/api/user-messages/', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': getCookie('csrftoken')
+                    },
+                    body: JSON.stringify(data)
+                }).then(async res => {
+                    if (!res.ok) {
+                        const errorText = await res.text();
+                        throw new Error(errorText || 'Ошибка отправки сообщения');
+                    }
+                    setShowAddMessage(false);
+                    setMessageTitle('');
+                    setMessageText('');
+                    setMessageType('accident');
+                    loadUserMessages();
+                    setShowActionMenu(false);
+                }).catch(err => {
+                    console.error('Message error:', err);
+                    alert('Ошибка при добавлении сообщения: ' + err.message);
+                });
+            };
+
+            return (
+                <div className="min-h-screen pb-10">
+<header className="px-6 py-4 flex flex-col md:flex-row justify-between items-start md:items-center max-w-7xl mx-auto gap-4">
+        <div className="flex items-center gap-2">
+            <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center text-white font-bold">R</div>
+            <div>
+                <h1 className="text-xl font-semibold tracking-tight">RoadWatch <span className="text-blue-500">Monitor</span></h1>
+                <p className="text-sm opacity-60">Список трасс, статус дорог и личный кабинет.</p>
+            </div>
+        </div>
+        <div className="flex items-center gap-3">
+            <button onClick={() => {
+                if (!user) {
+                    setShowAuthPrompt(true);
+                    return;
+                }
+                setShowNotifications(!showNotifications);
+                setShowMyMessages(false);
+            }} className="text-sm text-blue-600 hover:underline flex items-center gap-2">
+                <span>🔔</span>
+                {notifications.filter(n => !n.is_read).length > 0 && (
+                    <span className="inline-flex items-center justify-center rounded-full bg-red-500 text-white px-2 text-[10px] h-5">{notifications.filter(n => !n.is_read).length}</span>
+                )}
+            </button>
+            {user && (
+                <button
+                    onClick={() => {
+                        setShowMyMessages(!showMyMessages);
+                        setShowNotifications(false); // 👈 закрываем уведомления
+                    }} 
+                    className="text-sm text-slate-700 hover:text-slate-900 flex items-center gap-2 px-3 py-2 rounded-full border border-slate-200 bg-white shadow-sm"
+                >
+                    <span>📄</span>
+                    <span className="hidden sm:inline">Мои</span>
+                </button>
+            )}
+            <a href="/road-status/" className="text-sm text-blue-600 hover:underline">Статус трасс</a>
+            {!user && <a href="/accounts/register/" className="text-sm text-blue-600 hover:underline">Регистрация</a>}
+            {!user && <a href="/accounts/login/" className="text-sm text-blue-600 hover:underline">Вход</a>}
+            {user && (
+                <a href="/accounts/profile/" className="flex items-center gap-2 text-slate-700 hover:text-slate-900">
+                    {user.profile?.avatar ? (
+                        <img src={user.profile.avatar} alt="Аватар" className="w-9 h-9 rounded-full object-cover" />
+                    ) : (
+                        <span className="text-2xl">👤</span>
+                    )}
+                </a>
+            )}
+        </div>
+    </header>
+
+                    {showNotifications && user && (
+                        <div className="fixed right-6 top-24 z-50 w-[360px] max-w-full bg-white border border-gray-200 shadow-2xl rounded-3xl overflow-hidden">
+                            <div className="p-5 border-b border-gray-100 bg-slate-50">
+                                <div className="flex items-center justify-between gap-3">
+                                    <div>
+                                        <h2 className="font-semibold">Уведомления</h2>
+                                        <p className="text-xs text-slate-500">Нажмите на уведомление, чтобы увидеть участок на карте</p>
+                                    </div>
+                                    <button onClick={() => setShowNotifications(false)} className="text-slate-400 hover:text-slate-700">✕</button>
+                                </div>
+                            </div>
+                            <div className="max-h-[400px] overflow-y-auto">
+                                {notifications.length === 0 ? (
+                                    <div className="p-5 text-sm text-slate-500">Нет новых уведомлений.</div>
+                                ) : notifications.map(notification => (
+                                    <button
+                                        key={notification.id}
+                                        onClick={() => openNotification(notification)}
+                                        className="w-full text-left p-4 border-b border-gray-100 hover:bg-slate-50"
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div>
+                                                <p className="font-medium text-slate-900">{notification.title}</p>
+                                                <p className="text-xs text-slate-500 mt-1">{notification.message}</p>
+                                            </div>
+                                            {!notification.is_read && <span className="text-[10px] uppercase tracking-[0.2em] text-white bg-blue-600 rounded-full px-2 py-1">Новое</span>}
+                                        </div>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {showAddMessage && user && selectedPoint && (
+                        <div className="fixed bottom-6 left-6 z-50 w-[360px] max-w-full bg-white border border-gray-200 shadow-2xl rounded-3xl overflow-hidden">
+                            <div className="p-5 border-b border-gray-100 bg-slate-50">
+                                <div className="flex items-center justify-between gap-3">
+                                    <div>
+                                        <h3 className="text-lg font-semibold">Добавить сообщение</h3>
+                                        <p className="text-xs text-slate-500 mt-1">{selectedPoint.lat.toFixed(4)}, {selectedPoint.lng.toFixed(4)}</p>
+                                    </div>
+                                    <button onClick={() => setShowAddMessage(false)} className="text-slate-400 hover:text-slate-700">✕</button>
+                                </div>
+                            </div>
+                            <form onSubmit={handleAddMessage} className="p-5 space-y-4">
+                                <div>
+                                    <label className="block text-sm font-medium mb-2">Тип сообщения</label>
+                                    <select value={messageType} onChange={e => setMessageType(e.target.value)} className="w-full p-2 border border-gray-300 rounded-lg" required>
+                                        <option value="accident">Авария</option>
+                                        <option value="traffic_jam">Пробка</option>
+                                        <option value="road_work">Дорожные работы</option>
+                                        <option value="weather">Погода</option>
+                                        <option value="other">Прочее</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-sm font-medium mb-2">Заголовок</label>
+                                    <input value={messageTitle} onChange={e => setMessageTitle(e.target.value)} type="text" className="w-full p-2 border border-gray-300 rounded-lg" required />
+                                </div>
+                                <div>
+                                    <label className="block text-sm font-medium mb-2">Сообщение</label>
+                                    <textarea value={messageText} onChange={e => setMessageText(e.target.value)} rows="3" className="w-full p-2 border border-gray-300 rounded-lg" required></textarea>
+                                </div>
+                                <div className="flex gap-3">
+                                    <button type="submit" className="flex-1 bg-blue-600 text-white py-2 rounded-lg hover:bg-blue-700 text-sm font-medium">Отправить</button>
+                                    <button type="button" onClick={() => setShowAddMessage(false)} className="flex-1 bg-gray-200 text-gray-700 py-2 rounded-lg hover:bg-gray-300 text-sm font-medium">Отмена</button>
+                                </div>
+                            </form>
+                        </div>
+                    )}
+
+                    <section className="max-w-7xl mx-auto px-6 py-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div className="custom-card p-5">
+                            <p className="text-sm text-gray-500">Непрочитанные уведомления</p>
+                            <p className="mt-4 text-3xl font-semibold">{notifications.length}</p>
+                        </div>
+                        <div className="custom-card p-5">
+                            <p className="text-sm text-gray-500">Активные предупреждения</p>
+                            <p className="mt-4 text-3xl font-semibold">{warnings.length}</p>
+                        </div>
+                        <div className="custom-card p-5">
+                            <p className="text-sm text-gray-500">Опасные участки</p>
+                            <p className="mt-4 text-3xl font-semibold">{dangerousAreas.length}</p>
+                        </div>
+                    </section>
+
+                    <main className="max-w-7xl mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                        <div className="lg:col-span-8 space-y-6">
+                            <div className="relative">
+                            <div id="map" className="h-[450px] shadow-sm z-10 custom-card"></div>
+                            {selectedPoint && !showAddMessage && (
+                                <div className="absolute left-6 top-6 z-20 flex flex-col gap-3">
+                                    <button onClick={() => { if (!user) { setShowAuthPrompt(true); return; } setShowAddMessage(true); }} className="bg-blue-600 text-white px-4 py-2 rounded-full shadow-lg hover:bg-blue-700 transition">
+                                        💬 Сообщение
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                            {showAuthPrompt && !user && (
+                                <div className="custom-card p-5 border border-blue-200 bg-blue-50">
+                                    <h3 className="text-lg font-semibold mb-2">Вы не вошли в систему</h3>
+                                    <p className="text-sm opacity-70 mb-4">
+                                        Войдите или зарегистрируйтесь, чтобы сохранить историю мониторинга, просматривать уведомления и управлять данными.
+                                        Если хотите продолжить просмотр карты без сохранения, нажмите «Позже».
+                                    </p>
+                                    <div className="flex flex-col sm:flex-row gap-3">
+                                        <button onClick={() => window.location.href = '/accounts/login/'} className="btn-primary py-3">Войти</button>
+                                        <button onClick={() => window.location.href = '/accounts/register/'} className="btn-secondary py-3">Регистрация</button>
+                                        <button onClick={() => setShowAuthPrompt(false)} className="btn-ghost py-3">Позже</button>
+                                    </div>
+                                </div>
+                            )}
+                            {selectedPoint && (
+                                <div className="custom-card p-4 mt-4 border border-slate-200 flex flex-col gap-4">
+                                    <div>
+                                        <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Точка на карте</p>
+                                        <h3 className="text-lg font-semibold">{selectedPoint.title}</h3>
+                                        <p className="text-sm text-slate-500">{selectedPoint.lat.toFixed(4)}, {selectedPoint.lng.toFixed(4)}</p>
+                                    </div>
+                                    <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                                        <button onClick={() => { setSelectedPoint(null); setShowActionMenu(false); setShowAddMessage(false); }} className="text-slate-400 hover:text-slate-700 px-3">✕</button>
+                                        <button onClick={() => {
+                                            if (!user) { setShowAuthPrompt(true); return; }
+                                            setMessageType('road_work');
+                                            setMessageTitle('Ремонт / закрытие дороги');
+                                            setMessageText('Участок закрыт по причине ремонта.');
+                                            setShowAddMessage(true);
+                                        }} className="bg-red-600 text-white px-4 py-2 rounded-full shadow-lg hover:bg-red-700 transition text-sm">
+                                            🚧 Закрыть дорогу
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                            {showMyMessages && user && (
+                                <div className="fixed right-6 top-24 z-50 w-[360px] max-w-full bg-white border border-gray-200 shadow-2xl rounded-3xl overflow-hidden">
+                                    <div className="p-5 border-b border-gray-100 bg-slate-50">
+                                        <div className="flex items-center justify-between mb-2">
+                                            <div>
+                                                <h3 className="font-semibold">Мои сообщения</h3>
+                                                <p className="text-xs text-slate-500">Ваши отправленные сообщения</p>
+                                            </div>
+                                            <button onClick={() => setShowMyMessages(false)} className="text-slate-400 hover:text-slate-700">✕</button>
+                                        </div>
+                                    </div>
+
+                                    <div className="max-h-[400px] overflow-y-auto p-4 space-y-3">
+                                        {userMessages.filter(m => m.user === user?.id).length === 0 ? (
+                                            <p className="text-sm text-slate-500">У вас пока нет сообщений.</p>
+                                        ) : userMessages
+                                            .filter(m => m.user === user?.id)
+                                            .map(m => (
+                                                <div
+                                                    key={m.id}
+                                                    className="p-3 border border-slate-200 rounded-2xl hover:bg-slate-50 cursor-pointer"
+                                                    onClick={() => {
+                                                        setSelectedMessageItem(m);
+                                                        setSelectedPoint(null);
+                                                        setShowMyMessages(false);
+
+                                                        if (mapRef.current) {
+                                                            mapRef.current.flyTo([m.latitude, m.longitude], 14, { animate: true, duration: 1.2 });
+                                                        }
+
+                                                        loadMessageComments(m.id);
+                                                        loadMessageReactions(m.id);
+                                                        fetchWeather(m.latitude, m.longitude, m.title, false);
+                                                    }}
+                                                >
+                                                    <p className="font-medium truncate">{m.title}</p>
+                                                    <p className="text-[11px] text-slate-500">
+                                                        {m.message_type_display} · {new Date(m.created_at).toLocaleString()}
+                                                    </p>
+                                                    <p className="text-[12px] text-slate-500 mt-1 line-clamp-2">
+                                                        {m.message}
+                                                    </p>
+                                                </div>
+                                            ))}
+                                    </div>
+                                </div>
+                            )}
+                            <div className="custom-card p-6">
+                                <div className="flex justify-between items-center mb-4">
+                                    <h3 className="text-sm font-semibold opacity-60 uppercase tracking-wider">История мониторинга</h3>
+                                    <button onClick={loadArchive} className="text-[10px] text-blue-500 hover:underline">Обновить данные</button>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                    {roads.map(r => (
+                                        <div key={r.id} onClick={() => {
+                                            if (r.route_info) {
+                                                const coords = [];
+                                                if (r.route_info.start_lat != null && r.route_info.start_lng != null) coords.push([r.route_info.start_lat, r.route_info.start_lng]);
+                                                if (Array.isArray(r.route_info.waypoints)) {
+                                                    r.route_info.waypoints.forEach(point => {
+                                                        if (Array.isArray(point) && point.length >= 2) coords.push([point[0], point[1]]);
+                                                        else if (point && point.lat != null && point.lng != null) coords.push([point.lat, point.lng]);
+                                                    });
+                                                }
+                                                if (r.route_info.end_lat != null && r.route_info.end_lng != null) coords.push([r.route_info.end_lat, r.route_info.end_lng]);
+                                                if (coords.length >= 2) {
+                                                    selectRoad(r);
+                                                    return;
+                                                }
+                                            }
+
+                                            const parts = r.name.split('|').map(p => p.trim());
+                                            if (parts.length === 3) {
+                                                const lat = parseFloat(parts[1]);
+                                                const lng = parseFloat(parts[2]);
+                                                if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+                                                    handleLocationChange(lat, lng, parts[0] || 'Сохраненный участок', true);
+                                                    return;
+                                                }
+                                            }
+                                            alert('Невозможно определить координаты для этого сохраненного участка.');
+                                        }} className="history-card p-4 flex flex-col gap-1">
+                                            <div className="flex justify-between items-center">
+                                                <span className="text-2xl font-bold">{r.weather ? r.weather.temperature : '-'}°</span>
+                                                <span className={`text-[9px] px-2 py-0.5 rounded-full ${r.status === 'open' ? 'bg-green-100 text-green-700' : r.status === 'closed' ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'}`}>
+                                                    {r.status === 'open' ? 'Открыта' : r.status === 'closed' ? 'Закрыта' : 'Частично ограничена'}
+                                                </span>
+                                            </div>
+                                            <span className="text-[10px] opacity-50 font-medium">Запись от {new Date(r.created_at).toLocaleDateString()}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="lg:col-span-4">
+                            {(selectedMessageItem || activeData || selectedRoad) ? (
+                                <div className="custom-card p-6 sticky top-6 shadow-xl border-blue-500/20">
+                                    {selectedMessageItem ? (
+                                        <>
+                                            <div className="flex justify-between items-start mb-6">
+                                                <div>
+                                                    <p className="text-xs font-bold px-2 py-1 bg-slate-100 text-slate-600 rounded-full uppercase">Сообщение</p>
+                                                    <p className="mt-2 text-sm font-semibold">{selectedMessageItem.title}</p>
+                                                    <p className="text-sm opacity-70">{selectedMessageItem.message_type_display} • от {selectedMessageItem.user_name}</p>
+                                                    <p className="text-[10px] text-slate-500 mt-1">{new Date(selectedMessageItem.created_at).toLocaleString()}</p>
+                                                </div>
+                                                <button onClick={() => setSelectedMessageItem(null)} className="text-gray-400 hover:text-gray-600">✕</button>
+                                            </div>
+
+                                            <div className="mb-6 text-sm leading-6 text-slate-700">{selectedMessageItem.message}</div>
+
+                                            <div className="grid grid-cols-3 gap-3 mb-6 text-sm text-center">
+                                                <button onClick={() => handleMessageReaction(selectedMessageItem.id, true)} className="border border-slate-200 rounded-xl py-3 hover:bg-slate-50">
+                                                    👍<br />{messageReactions.filter(r => r.is_like).length}
+                                                </button>
+                                                <button onClick={() => handleMessageReaction(selectedMessageItem.id, false)} className="border border-slate-200 rounded-xl py-3 hover:bg-slate-50">
+                                                    👎<br />{messageReactions.filter(r => !r.is_like).length}
+                                                </button>
+                                                {selectedMessageItem.user === user?.id ? (
+                                                    <button onClick={() => handleDeleteMessage(selectedMessageItem.id)} className="border border-red-200 text-red-600 rounded-xl py-3 hover:bg-red-50">
+                                                        🗑️ Удалить
+                                                    </button>
+                                                ) : null}
+                                            </div>
+
+                                            <div className="mb-6">
+                                                <div className="flex items-center justify-between mb-3">
+                                                    <h3 className="text-sm font-semibold">Комментарии</h3>
+                                                    <span className="text-[11px] text-slate-500">{messageComments.length} шт.</span>
+                                                </div>
+                                                <div className="space-y-3 max-h-56 overflow-y-auto pr-2">
+                                                    {messageComments.length === 0 ? (
+                                                        <p className="text-sm text-slate-500">Нет комментариев. Будьте первым.</p>
+                                                    ) : messageComments.map(comment => renderComment(comment))}
+                                                </div>
+                                            </div>
+
+                                            <form onSubmit={handleCommentSubmit} className="space-y-3">
+                                                {replyToComment && (
+                                                    <div className="rounded-2xl p-3 bg-blue-50 border border-blue-100 text-sm text-slate-700">
+                                                        Ответ на комментарий пользователя <strong>{replyToComment.user_name}</strong>
+                                                        <button type="button" onClick={() => setReplyToComment(null)} className="ml-3 text-blue-600 hover:underline">Отменить</button>
+                                                    </div>
+                                                )}
+                                                <textarea name="comment" rows="3" className="w-full p-3 border border-slate-200 rounded-2xl" placeholder={replyToComment ? `Ответ ${replyToComment.user_name}` : 'Оставить комментарий'} required></textarea>
+                                                <button type="submit" className="w-full bg-blue-600 text-white py-3 rounded-xl hover:bg-blue-700">Отправить комментарий</button>
+                                            </form>
+                                        </>
+                                    ) : selectedRoad ? (
+                                        <div>
+                                            <div className="flex justify-between items-start mb-6">
+                                                <div>
+                                                    <p className="text-xs font-bold px-2 py-1 bg-slate-100 text-slate-600 rounded-full uppercase">Состояние трассы</p>
+                                                    <p className="mt-2 text-sm font-semibold">{selectedRoad.name || selectedRoad.route_name || 'Участок дороги'}</p>
+                                                    <p className="text-sm opacity-70">Статус: {selectedRoad.status === 'open' ? 'Открыта' : selectedRoad.status === 'closed' ? 'Закрыта' : 'Частично ограничена'}</p>
+                                                    <p className="text-[10px] text-slate-500 mt-1">Обновлено: {new Date(selectedRoad.updated_at).toLocaleString()}</p>
+                                                </div>
+                                                <button onClick={() => setSelectedRoad(null)} className="text-gray-400 hover:text-gray-600">✕</button>
+                                            </div>
+                                            <div className="mb-6 text-sm leading-6 text-slate-700">
+                                                {selectedRoad.description || 'Описание отсутствует.'}
+                                            </div>
+                                            {selectedRoad.weather && (
+                                                <div className="mb-4 text-sm text-slate-700">
+                                                    <p>Погода: {selectedRoad.weather.temperature}°C, {selectedRoad.weather.precipitation || 'нет данных'}</p>
+                                                    <p>Ветер: {selectedRoad.weather.wind_speed} м/с, видимость {selectedRoad.weather.visibility} м</p>
+                                                </div>
+                                            )}
+                                            {selectedRoad.warnings?.length > 0 && (
+                                                <div className="mb-4">
+                                                    <p className="text-sm font-semibold mb-2">Предупреждения</p>
+                                                    <ul className="list-disc list-inside text-sm text-slate-700">
+                                                        {selectedRoad.warnings.map(w => (
+                                                            <li key={w.id}>{w.title}: {w.description}</li>
+                                                        ))}
+                                                    </ul>
+                                                </div>
+                                            )}
+                                            {selectedRoad.dangerous_areas?.length > 0 && (
+                                                <div className="mb-4">
+                                                    <p className="text-sm font-semibold mb-2">Опасные участки</p>
+                                                    <ul className="list-disc list-inside text-sm text-slate-700">
+                                                        {selectedRoad.dangerous_areas.map(a => (
+                                                            <li key={a.id}>{a.danger_type}: {a.description}</li>
+                                                        ))}
+                                                    </ul>
+                                                </div>
+                                            )}
+                                        </div>
+                                    ) : activeData ? (
+                                        <>
+                                            <div className="mt-6 pt-6 border-t border-slate-200">
+                                                <div className="flex justify-between items-center mb-6">
+                                                    <div>
+                                                        <p className="text-xs font-bold px-2 py-1 bg-blue-100 text-blue-600 rounded-full uppercase">Погода на месте</p>
+                                                        <p className="mt-2 text-sm font-semibold">{activeData.title}</p>
+                                                    </div>
+                                                    <span className="text-[10px] opacity-40">{activeData.lat.toFixed(4)}°N</span>
+                                                </div>
+                                                <div className="mb-8">
+                                                    <div className="text-6xl font-light mb-2">{activeData.temp}°C</div>
+                                                    <div className="flex flex-col gap-3 text-sm opacity-70">
+                                                        <span>💧 {activeData.hum}% влаж.</span>
+                                                        <span>🌬️ {activeData.wind} м/с</span>
+                                                        <span>☔ {activeData.precipitation}</span>
+                                                        <span>👁️ {activeData.visibility} м</span>
+                                                        <span>❄️ Вероятность гололеда: {activeData.iceProbability}%</span>
+                                                        {activeData.mcsWarning && <span>⚠️ {activeData.mcsWarning}</span>}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div className="space-y-3 mb-6 pb-6 border-b border-gray-200">
+                                                <p className="text-[10px] font-bold opacity-30 uppercase">Прогноз на 4 дня</p>
+                                                {activeData.forecast.map((f, i) => (
+                                                    <div key={i} className="flex justify-between items-center text-sm py-2 border-b border-gray-50 dark:border-gray-800">
+                                                        <span className="capitalize">{f.day}</span>
+                                                        <span className="font-medium">{f.max}° / <span className="opacity-40">{f.min}°</span></span>
+                                                    </div>
+                                                ))}
+                                            </div>
+
+                                            <div className="flex gap-2 mb-6">
+                                                <button onClick={() => { setActiveData(null); }} className="px-3 py-2 text-gray-400 hover:text-gray-600">✕</button>
+                                            </div>
+
+                                            {!activeData.isArchive ? (
+                                                <button onClick={saveRecord} className="btn-primary w-full py-4 text-sm shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2">
+                                                    <span>📥</span> Сохранить в реестр ИС
+                                                </button>
+                                            ) : (
+                                                <button onClick={() => setActiveData(null)} className="w-full py-4 text-sm border border-gray-200 dark:border-gray-800 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800">
+                                                    Вернуться к карте
+                                                </button>
+                                            )}
+                                        </>
+                                    ) : null}
+                                </div>
+                            ) : (
+                                <div className="custom-card p-10 text-center flex flex-col items-center justify-center h-64 border-dashed">
+                                    <div className="text-3xl mb-4 opacity-20">📍</div>
+                                    <p className="text-sm opacity-50">Выберите участок дороги на карте для получения аналитики</p>
+                                </div>
+                            )}
+                        </div>
+                    </main>
+                </div>
+            );
+        }
+
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+
+        function getCookie(name) {
+            let cookieValue = null;
+            if (document.cookie && document.cookie !== '') {
+                const cookies = document.cookie.split(';');
+                for (let i = 0; i < cookies.length; i++) {
+                    const cookie = cookies[i].trim();
+                    if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                        cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                        break;
+                    }
+                }
+            }
+            return cookieValue;
+        }
+
+
+    </script>
+    {% endverbatim %}
+</body>
+</html>

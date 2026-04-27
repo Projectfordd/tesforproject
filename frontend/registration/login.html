@@ -1,0 +1,38 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8" />
+    <title>Вход | RoadWatch Monitor</title>
+    <style>
+        body { font-family: Arial, sans-serif; background: #f3f4f6; margin: 0; padding: 0; color: #111827; }
+        .container { max-width: 1000px; margin: 30px auto; padding: 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+        .card { background: #ffffff; border: 1px solid #d1d5db; border-radius: 18px; padding: 28px; box-shadow: 0 18px 40px rgba(15, 23, 42, 0.05); }
+        h1, h2, h3 { margin-top: 0; }
+        input, button { width: 100%; padding: 12px 14px; border-radius: 10px; }
+        input { border: 1px solid #cbd5e1; margin-bottom: 16px; }
+        button { background: #2563eb; color: white; border: none; cursor: pointer; font-size: 16px; }
+        a { color: #2563eb; text-decoration: none; }
+        .note { margin-top: 14px; font-size: 13px; color: #6b7280; }
+        .requirements ul { padding-left: 18px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="card">
+            <h1>Вход</h1>
+            {% if form.errors %}
+                <div style="background:#fee2e2;color:#b91c1c;border:1px solid #fecaca;border-radius:10px;padding:12px;margin-bottom:16px;">
+                    Пожалуйста, проверьте введенные данные.
+                </div>
+            {% endif %}
+            <form method="post" action="{% url 'login' %}">
+                {% csrf_token %}
+                {{ form.as_p }}
+                <button type="submit">Войти</button>
+            </form>
+            <p class="note"><a href="{% url 'password_reset' %}">Забыли пароль?</a></p>
+            <p class="note"><a href="{% url 'register' %}">Перейти к регистрации</a></p>
+        </div>
+    </div>
+</body>
+</html>

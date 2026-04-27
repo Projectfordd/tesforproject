@@ -1,0 +1,91 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8" />
+    <title>Профиль | RoadWatch Monitor</title>
+    <style>
+        body { font-family: 'Inter', sans-serif; background: #f8f9fa; margin: 0; padding: 0; color: #1a1c1e; }
+        .header { background: #ffffff; border-bottom: 1px solid #e1e3e8; padding: 16px 24px; display: flex; align-items: center; gap: 16px; }
+        .back-btn { background: none; border: none; color: #0061ff; font-size: 16px; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+        .back-btn:hover { color: #0051cc; }
+        .page { max-width: 800px; margin: 0 auto; padding: 24px; }
+        .profile-card { background: #ffffff; border-radius: 16px; padding: 32px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+        .avatar-section { display: flex; align-items: center; gap: 24px; margin-bottom: 32px; }
+        .avatar { width: 80px; height: 80px; border-radius: 50%; background: #e1e3e8; display: flex; align-items: center; justify-content: center; font-size: 32px; color: #6b7280; }
+        .avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+        .form-group { margin-bottom: 24px; }
+        .form-group label { display: block; font-weight: 500; margin-bottom: 8px; color: #374151; }
+        .form-group input { width: 100%; padding: 12px 16px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 16px; }
+        .form-group input:focus { outline: none; border-color: #0061ff; box-shadow: 0 0 0 3px rgba(0,97,255,0.1); }
+        .btn { padding: 12px 24px; border-radius: 8px; font-weight: 500; cursor: pointer; border: none; font-size: 16px; }
+        .btn-primary { background: #0061ff; color: white; }
+        .btn-primary:hover { background: #0051cc; }
+        .btn-secondary { background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; }
+        .btn-secondary:hover { background: #e5e7eb; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <button class="back-btn" onclick="window.location.href='/'">
+            <span>←</span> Вернуться на карту
+        </button>
+    </div>
+    <div class="page">
+        <div class="profile-card">
+            <h1 style="margin-bottom: 32px; font-size: 24px; font-weight: 600;">Профиль</h1>
+            
+            <div class="avatar-section">
+                <div class="avatar" id="avatar-preview">
+                    {% if user.profile.avatar %}
+                        <img src="{{ user.profile.avatar.url }}" alt="Аватар">
+                    {% else %}
+                        {{ user.username|first|upper }}
+                    {% endif %}
+                </div>
+                <div>
+                    <h2 style="margin: 0; font-size: 20px; font-weight: 500;">{{ user.username }}</h2>
+                    <p style="margin: 4px 0 0 0; color: #6b7280;">{{ user.email }}</p>
+                </div>
+            </div>
+
+            <form method="post" enctype="multipart/form-data" action="{% url 'profile' %}">
+                {% csrf_token %}
+                <div class="form-group">
+                    <label for="id_nickname">Никнейм</label>
+                    <input type="text" name="nickname" id="id_nickname" value="{{ user.profile.nickname|default:'' }}" placeholder="Введите никнейм">
+                </div>
+                <div class="form-group">
+                    <label for="id_avatar">Аватар</label>
+                    <input type="file" name="avatar" id="id_avatar" accept="image/*">
+                </div>
+                <div class="form-group">
+                    <label for="id_phone">Телефон</label>
+                    <input type="text" name="phone" id="id_phone" value="{{ user.profile.phone|default:'' }}" placeholder="+7 (999) 123-45-67">
+                </div>
+                <div class="form-group">
+                    <label for="id_city">Город</label>
+                    <input type="text" name="city" id="id_city" value="{{ user.profile.city|default:'' }}" placeholder="Ваш город">
+                </div>
+                <div style="display: flex; gap: 12px; margin-top: 32px;">
+                    <button type="submit" class="btn btn-primary">Сохранить изменения</button>
+                    <a href="{% url 'password_change' %}" class="btn btn-secondary" style="text-decoration: none; display: inline-block;">Изменить пароль</a>
+                    <a href="{% url 'logout' %}" class="btn btn-secondary" style="text-decoration: none; display: inline-block;">Выйти</a>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        document.getElementById('id_avatar').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    document.getElementById('avatar-preview').innerHTML = '<img src="' + e.target.result + '" alt="Аватар">';
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+    </script>
+</body>
+</html>
